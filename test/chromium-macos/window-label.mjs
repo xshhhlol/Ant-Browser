@@ -34,7 +34,7 @@ async function toolbar(browser) {
   await page.click(show);
   const tree = '#browsers pre[id$="-tree"]';
   await page.waitForFunction(selector => document.querySelector(selector)?.textContent?.includes('HomeButton'), {}, tree);
-  const lines = (await page.$eval(tree, pre => pre.textContent)).split('\n');
+  const lines = await page.$eval(tree, pre => Array.from(pre.children, row => row.textContent));
   return lines.filter(line => /class_name=(HomeButton|LocationBarView|Label)\b/.test(line));
 }
 
@@ -48,7 +48,8 @@ function bounds(line) {
 function check(lines, label, hidden) {
   const home = bounds(lines.find(line => line.includes('class_name=HomeButton ')));
   const address = bounds(lines.find(line => line.includes('class_name=LocationBarView ')));
-  assert.ok(home.width > 0 && address.width > 0, 'Home and address bar must both be visible');
+  assert.ok(home.width > 0 && address.width > home.width && home.x + home.width <= address.x,
+    'Unexpected native toolbar geometry: ' + JSON.stringify({home, address}));
   const item = lines.find(line => line.includes('class_name=Label ') && line.includes('name=' + label + ' '));
   if (hidden) {
     assert.equal(item, undefined, 'Hidden profile label is still in the toolbar');
