@@ -1,0 +1,149 @@
+name: Build Chromium core (macOS arm64)
+
+on:
+  workflow_dispatch:
+    inputs:
+      checkpoint:
+        description: Leave empty for a manual build. Continuations supply the exact cache key.
+        required: false
+        type: string
+
+concurrency:
+  group: chromium-macos-arm64-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    # GitHub standard hosted compute is free on public repositories.
+    if: github.event.repository.visibility == 'public'
+    runs-on: macos-26
+    timeout-minutes: 360
+    permissions:
+      actions: write
+      contents: write
+    env:
+      CORE_ROOT: /private/tmp/ant-chromium-ci
+      DEVELOPER_DIR: /Applications/Xcode_26.5.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            tools/chromium
+            .github/workflows
+
+      - name: Check free cache allowance and identify build
+        id: config
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PREVIOUS: ${{ inputs.checkpoint }}
+          INPUT_HASH: ${{ hashFiles('tools/chromium/**', '.github/workflows/build-chromium-macos.yml') }}
+        run: |
+          set -euo pipefail
+          if policy=$(gh api "repos/$GITHUB_REPOSITORY/actions/cache/storage-limit"); then
+            limit=$(jq -er '.max_cache_size_gb' <<<"$policy")
+          elif jq -e '(.status | tostring) == "402" and (.message | contains("valid payment method"))' <<<"$policy" >/dev/null; then
+            # Paid overages are blocked for accounts without a payment method.
+            limit=10
+          else
+            echo "::error::Could not verify the repository cache billing policy."
+            exit 1
+          fi
+          if ! [[ "$limit" =~ ^[0-9]+$ ]] || (( limit < 1 || limit > 10 )); then
+            echo "::error::This zero-cost workflow requires a repository cache limit of 1–10 GiB. Current value: $limit"
+            exit 1
+          fi
+          prefix="chromium-arm64-17F42-$INPUT_HASH-"
+          if [[ -n "$PREVIOUS" && "$PREVIOUS" != "$prefix"* ]]; then
+            echo "::error::The build inputs changed since the last checkpoint."
+            exit 1
+          fi
+          {
+            echo "prefix=$prefix"
+            echo "key=$prefix$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+            echo "deadline=$(( $(date +%s) + 285 * 60 ))"
+          } >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Prepare pinned Chromium, toolchain and toolbar patch
+        run: bash tools/chromium/prepare-macos-ci.sh
+
+      - uses: actions/cache/restore@v4
+        id: restore
+        with:
+          path: /private/tmp/ant-chromium-ci/packaging/build/src/out/Default
+          key: ${{ inputs.checkpoint || steps.config.outputs.key }}
+          restore-keys: ${{ !inputs.checkpoint && steps.config.outputs.prefix || '' }}
+          fail-on-cache-miss: ${{ inputs.checkpoint != '' }}
+
+      - name: Compile until complete or checkpoint
+        id: compile
+        env:
+          DEADLINE: ${{ steps.config.outputs.deadline }}
+        run: |
+          set -euo pipefail
+          cd "$CORE_ROOT/packaging/build/src"
+          ln -sf "$CORE_ROOT/bin/gn" out/Default/gn
+          gn gen out/Default --fail-on-unused-args
+          remaining=$(( DEADLINE - $(date +%s) ))
+          (( remaining > 0 ))
+          before=$(wc -l < out/Default/.ninja_log 2>/dev/null || echo 0)
+          result=0
+          gtimeout --signal=INT --kill-after=90s "$remaining" ninja -C out/Default -j3 chrome || result=$?
+          case "$result" in
+            0) echo 'complete=true' >> "$GITHUB_OUTPUT" ;;
+            124)
+              after=$(wc -l < out/Default/.ninja_log)
+              (( after > before )) || { echo "::error::Compilation made no checkpointable progress"; exit 1; }
+              echo 'complete=false' >> "$GITHUB_OUTPUT" ;;
+            *) exit "$result" ;;
+          esac
+
+      - uses: actions/cache/save@v4
+        if: steps.compile.outputs.complete == 'false'
+        with:
+          path: /private/tmp/ant-chromium-ci/packaging/build/src/out/Default
+          key: ${{ steps.config.outputs.key }}
+
+      - name: Continue on a fresh standard runner
+        if: steps.compile.outputs.complete == 'false'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CACHE_KEY: ${{ steps.config.outputs.key }}
+        run: |
+          set -euo pipefail
+          for _ in {1..12}; do
+            stored=$(gh cache list --key "$CACHE_KEY" --json key --jq '.[].key')
+            if [[ "$stored" == "$CACHE_KEY" ]]; then
+              gh workflow run build-chromium-macos.yml --ref "$GITHUB_REF_NAME" -f checkpoint="$CACHE_KEY"
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "::error::Checkpoint was not stored in the free cache. Continuation stopped."
+          exit 1
+
+      - name: Verify and attach core to a draft release
+        if: steps.compile.outputs.complete == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          app="$CORE_ROOT/packaging/build/src/out/Default/Chromium.app"
+          codesign --force --deep --sign - "$app"
+          codesign --verify --deep --strict "$app"
+          framework="$app/Contents/Frameworks/Chromium Framework.framework/Chromium Framework"
+          LC_ALL=C grep -aFq -- 'ant-window-label' "$framework"
+          dom=$(gtimeout 60 "$app/Contents/MacOS/Chromium" --headless --disable-background-networking \
+            --user-data-dir="$RUNNER_TEMP/core-smoke" --dump-dom 'data:text/html,<title>ant-core-ready</title>')
+          [[ "$dom" == *'<title>ant-core-ready</title>'* ]]
+          zip="Chromium-148.0.7778.215-window-label-macos-arm64.zip"
+          ditto -c -k --keepParent "$app" "$zip"
+          unzip -tq "$zip"
+          shasum -a 256 "$zip" > "$zip.sha256"
+          gh release create "chromium-148-arm64-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" --draft --target "$GITHUB_SHA" \
+            --title 'Chromium 148.0.7778.215 · macOS arm64 · 窗口标识' \
+            --notes "Built from $GITHUB_SHA on a standard macOS ARM64 runner." "$zip" "$zip.sha256"

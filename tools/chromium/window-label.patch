@@ -1,0 +1,31 @@
+--- a/chrome/browser/ui/views/toolbar/toolbar_view.cc
++++ b/chrome/browser/ui/views/toolbar/toolbar_view.cc
+@@ -150,6 +150,7 @@
+ #include "ui/views/background.h"
+ #include "ui/views/cascading_property.h"
+ #include "ui/views/controls/button/label_button.h"
++#include "ui/views/controls/label.h"
+ #include "ui/views/controls/separator.h"
+ #include "ui/views/layout/fill_layout.h"
+ #include "ui/views/layout/flex_layout.h"
+@@ -452,6 +453,20 @@
+   }
+ 
+   if (location_bar_view) {
++    const auto window_label = base::UTF8ToUTF16(
++        base::CommandLine::ForCurrentProcess()->GetSwitchValueUTF8(
++            "ant-window-label"));
++    if (!window_label.empty()) {
++      auto* label = AddChildView(std::make_unique<views::Label>(window_label));
++      label->SetEnabledColor(kColorToolbarText);
++      label->SetMaximumWidthSingleLine(144);
++      label->SetElideBehavior(gfx::ELIDE_TAIL);
++      label->SetCustomTooltipText(window_label);
++      label->SetProperty(
++          views::kFlexBehaviorKey,
++          views::FlexSpecification(views::MinimumFlexSizeRule::kScaleToZero,
++                                   views::MaximumFlexSizeRule::kPreferred));
++    }
+     location_bar_view_ = AddChildView(std::move(location_bar_view));
+     location_bar_ = location_bar_view_;
+   } else {
