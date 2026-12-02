@@ -1,0 +1,46 @@
+name: Verify native Chromium toolbar
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Chromium draft release tag. Leave empty to check the test on the runner's stock Chrome.
+        required: false
+        type: string
+
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: github.event.repository.visibility == 'public'
+    runs-on: macos-26
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: test/chromium-macos
+      - name: Select and verify the binary
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$TAG" ]]; then
+            echo "REFERENCE_CORE=true" >> "$GITHUB_ENV"
+            echo "CHROMIUM_BIN=/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" >> "$GITHUB_ENV"
+          else
+            [[ "$TAG" =~ ^chromium-148-arm64-[0-9]+-[0-9]+$ ]]
+            gh release download "$TAG" -R "$GITHUB_REPOSITORY" --dir "$RUNNER_TEMP" -p '*.zip*'
+            cd "$RUNNER_TEMP"
+            shasum -a 256 -c ./*.zip.sha256
+            ditto -x -k ./*.zip .
+            codesign --verify --deep --strict Chromium.app
+            echo "CHROMIUM_BIN=$RUNNER_TEMP/Chromium.app/Contents/MacOS/Chromium" >> "$GITHUB_ENV"
+          fi
+      - name: Read real toolbar controls in isolated windows
+        run: |
+          mkdir -p "$RUNNER_TEMP/toolbar-test"
+          cp test/chromium-macos/window-label.mjs "$RUNNER_TEMP/toolbar-test/"
+          cd "$RUNNER_TEMP/toolbar-test"
+          npm install --no-save --ignore-scripts --no-audit --no-fund puppeteer-core@24.12.1
+          node window-label.mjs
