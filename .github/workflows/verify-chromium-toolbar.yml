@@ -51,6 +51,9 @@ jobs:
     if: needs.select.outputs.ready == 'true'
     runs-on: macos-26
     timeout-minutes: 10
+    permissions:
+      # The release is a draft. GitHub limits draft visibility to repository writers.
+      contents: write
     steps:
       - uses: actions/checkout@v4
         with:

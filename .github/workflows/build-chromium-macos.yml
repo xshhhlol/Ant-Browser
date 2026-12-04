@@ -55,8 +55,13 @@ jobs:
           fi
           prefix="chromium-arm64-17F42-$INPUT_HASH-"
           if [[ -n "$PREVIOUS" && "$PREVIOUS" != "$prefix"* ]]; then
-            echo "::error::The build inputs changed since the last checkpoint."
-            exit 1
+            legacy_prefix="chromium-arm64-17F42-19aad37ecb56ab47ac58c51176ec6da2f204eab8f82a3e0ab7c0ee5542bf025f-"
+            # The packaging-only recovery uses the same sources, toolchain and GN arguments.
+            if [[ "$PREVIOUS" != "$legacy_prefix"* ||
+                "$(git rev-parse HEAD:tools/chromium)" != 91fe2a331fdb89764c720df7238f01eb9ebc34bd ]]; then
+              echo "::error::The build inputs changed since the last checkpoint."
+              exit 1
+            fi
           fi
           {
             echo "prefix=$prefix"
@@ -102,8 +107,9 @@ jobs:
             *) exit "$result" ;;
           esac
 
-      - uses: actions/cache/save@v4
-        if: steps.compile.outputs.complete == 'false'
+      - name: Save build output before packaging
+        uses: actions/cache/save@v4
+        if: steps.compile.outcome == 'success'
         with:
           path: /private/tmp/ant-chromium-ci/packaging/build/src/out/Default
           key: ${{ steps.config.outputs.key }}
@@ -137,9 +143,8 @@ jobs:
           codesign --verify --deep --strict "$app"
           framework="$app/Contents/Frameworks/Chromium Framework.framework/Chromium Framework"
           LC_ALL=C grep -aFq -- 'ant-window-label' "$framework"
-          dom=$(gtimeout 60 "$app/Contents/MacOS/Chromium" --headless --disable-background-networking \
-            --user-data-dir="$RUNNER_TEMP/core-smoke" --dump-dom 'data:text/html,<title>ant-core-ready</title>')
-          [[ "$dom" == *'<title>ant-core-ready</title>'* ]]
+          # The real two-window launch is checked in Verify native Chromium toolbar.
+          gtimeout 60 "$app/Contents/MacOS/Chromium" --version
           zip="Chromium-148.0.7778.215-window-label-macos-arm64.zip"
           ditto -c -k --keepParent "$app" "$zip"
           unzip -tq "$zip"
